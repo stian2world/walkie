@@ -1,0 +1,9 @@
+# Walkie — plain static site, no build step. Netlify serves index.html at the root.
+[build]
+  publish = "."
+  command = ""
+
+[[headers]]
+  for = "/manifest.webmanifest"
+  [headers.values]
+    Content-Type = "application/manifest+json"

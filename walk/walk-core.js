@@ -25,6 +25,7 @@ const CATS = [
 const GROUPS = {
   fun: { cats: ['park', 'museum', 'theater', 'shop'], icon: '✨', en: 'Fun', zh: '好玩的', enMany: 'fun things to do', zhMany: '好玩的地方' },
   see: { cats: ['museum', 'park', 'theater'], icon: '👀', en: 'Sights', zh: '好看的', enMany: 'things to see', zhMany: '好看的地方' },
+  rest: { cats: ['cafe', 'park'], icon: '🪑', en: 'Rest', zh: '歇歇脚', enMany: 'quiet places to sit', zhMany: '可以坐下来歇歇的地方' },
 };
 const catOf = (id) => CATS.find((c) => c.id === id) || CATS[CATS.length - 1];
 
@@ -53,6 +54,19 @@ const places = (() => {
   if (typeof MORE_PLACES !== 'undefined') MORE_PLACES.forEach(add);
   return list;
 })();
+function extraOf(p) {
+  const x = typeof PLACE_EXTRAS !== 'undefined' && PLACE_EXTRAS[p.name];
+  return x && (!x.at || (p.address || '').includes(x.at)) ? x : null;
+}
+const isMine = (p) => (p.lists || []).some((l) => l !== 'Suggested');
+function sourceLabel(p) {
+  const l = p.lists || [];
+  if (l.includes('美食地图')) return T('From your friend’s food map', '来自朋友的美食地图');
+  if (l.includes('Favorite places')) return T('In your Favorites', '在你的「最爱」里');
+  if (l.includes('Want to go')) return T('On your Want-to-go list', '在你的「想去」清单里');
+  if (isMine(p)) return T('You saved this', '你收藏过');
+  return T('Suggested by Walkie', 'Walkie 推荐');
+}
 let plan = loadJson('mapPlan', []).filter((id) => places.some((p) => p.id === id));
 
 // --- geometry -----------------------------------------------------------------------
@@ -94,12 +108,56 @@ const areaAt = (pt) => (typeof AREAS !== 'undefined' ? AREAS.find((a) => insideP
 // --- talking -------------------------------------------------------------------------
 
 let lastSpoken = { text: '', until: 0 };
+
+// Voices: whatever the phone has installed. We prefer a good male voice unless you pick one.
+// Better-sounding "Enhanced / Premium" voices can be downloaded on iPhone in
+// Settings → Accessibility → Spoken Content → Voices.
+const MALE = /\b(aaron|arthur|daniel|fred|gordon|rishi|alex|tom|evan|nathan|oliver|reed|rocko|eddy|ralph|albert|junior|lee|guy|davis|andrew|brian|christopher|eric|roger|steffan|ryan|mark|david|james|liam|male|li-?mu|yunxi|yunyang|yunjian|yunze|yunfeng|kangkang|hanhan)\b|李牧|男/i;
+const FEMALE = /\b(samantha|karen|moira|tessa|kate|serena|victoria|allison|ava|susan|zoe|nicky|fiona|veena|female|ting-?ting|mei-?jia|sin-?ji|yu-?shu|xiaoxiao|xiaoyi|huihui|yaoyao|aria|jenny|michelle|emma)\b|女/i;
+const NOVELTY = /bells|boing|bubbles|cellos|wobble|bad news|good news|jester|organ|superstar|trinoids|whisper|zarvox|albert|bahh|hysterical|grandma|grandpa|deranged/i;
+let voiceChoice = loadJson('walkVoice', {}); // { en: voiceURI, zh: voiceURI }
+const voiceLang = () => (lang === 'zh' ? /^zh[-_](CN|Hans)|^cmn|^zh$/i : /^en[-_]/i);
+function voicesForLang() {
+  const all = (speechSynthesis.getVoices?.() || []).filter((v) => voiceLang().test(v.lang) && !NOVELTY.test(v.name));
+  const score = (v) => (MALE.test(v.name) ? 4 : 0) - (FEMALE.test(v.name) ? 2 : 0) + (/premium|enhanced|natural|neural|online/i.test(v.name) ? 3 : 0) + (/en-US|zh-CN/i.test(v.lang) ? 1 : 0) + (v.localService ? 0.5 : 0);
+  return all.sort((a, b) => score(b) - score(a));
+}
+function currentVoice() {
+  const list = voicesForLang();
+  return list.find((v) => v.voiceURI === voiceChoice[lang]) || list[0] || null;
+}
+const voiceLabel = (v) => `${v.name.replace(/\s*\(.*?\)\s*/g, ' ').trim()}${MALE.test(v.name) ? ' ♂' : FEMALE.test(v.name) ? ' ♀' : ''}${/premium|enhanced|natural|neural/i.test(v.name) ? ' ★' : ''}`;
+function renderVoicePick() {
+  const sel = document.getElementById('voice-pick');
+  if (!sel) return;
+  const list = voicesForLang();
+  const cur = currentVoice();
+  sel.innerHTML = list.length
+    ? list.map((v) => `<option value="${esc(v.voiceURI)}"${cur && v.voiceURI === cur.voiceURI ? ' selected' : ''}>🔊 ${esc(voiceLabel(v))}</option>`).join('')
+    : `<option>🔊 ${T('Default voice', '默认声音')}</option>`;
+}
+function pickVoice(uri, { say = true } = {}) {
+  voiceChoice[lang] = uri;
+  saveJson('walkVoice', voiceChoice);
+  renderVoicePick();
+  if (say) { const v = currentVoice(); speak(T(`Hi, I'm ${v ? v.name.split(' ')[0] : 'Walkie'}. Let's go for a walk.`, `你好，我是 Walkie，我们去走走吧。`)); }
+}
+function nextVoice() {
+  const list = voicesForLang();
+  if (list.length < 2) return speak(T('This phone only has one voice for English. You can download more in Settings, Accessibility, Spoken Content, Voices.', '这台手机只有一个中文声音。可以在 设置 → 辅助功能 → 朗读内容 → 声音 里下载更多。'));
+  const i = list.findIndex((v) => v.voiceURI === (currentVoice() || {}).voiceURI);
+  pickVoice(list[(i + 1) % list.length].voiceURI);
+}
+try { speechSynthesis.addEventListener?.('voiceschanged', renderVoicePick); } catch (e) { /* ok */ }
+
 function speak(text, { interrupt = true } = {}) {
   document.getElementById('said').textContent = text;
   try {
     if (interrupt) speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = lang === 'zh' ? 'zh-CN' : 'en-US';
+    const v = currentVoice();
+    if (v) u.voice = v;
     u.rate = lang === 'zh' ? 1.05 : 1.0;
     speechSynthesis.speak(u);
     lastSpoken = { text, until: performance.now() + text.length * (lang === 'zh' ? 260 : 75) + 1500 };
@@ -116,11 +174,12 @@ function describe(p, here) {
   if (p.type) bits.push(lang === 'zh' ? c.zh : p.type);
   if (p.price) bits.push(p.price);
   if (p.rating) bits.push(T(`rated ${p.rating}`, `评分${p.rating}`));
-  const list = (p.lists || []).filter((l) => l !== 'Suggested')[0];
-  const saved = list ? T(' You saved it in ' + list + '.', '你把它收藏在「' + list + '」里。') : (p.lists || []).includes('Suggested') ? T(" It's one of the suggested places.", '这是推荐的地方。') : '';
+  const x = extraOf(p);
+  const hook = x ? T(` Known for ${x.hook.en}.`, `招牌是${x.hook.zh}。`) : '';
+  const src = lang === 'zh' ? `${sourceLabel(p)}。` : ` ${sourceLabel(p)}.`;
   return lang === 'zh'
-    ? `${p.name}${where}。${bits.length ? bits.join('，') + '。' : ''}${saved}`
-    : `${p.name}${where}. ${bits.length ? bits.join(', ') + '.' : ''}${saved}`;
+    ? `${p.name}${where}。${bits.length ? bits.join('，') + '。' : ''}${hook}${src}`
+    : `${p.name}${where}. ${bits.length ? bits.join(', ') + '.' : ''}${hook}${src}`;
 }
 
 // --- where am I -------------------------------------------------------------------------
@@ -254,8 +313,15 @@ const SNAP = () => {
   return { full: 0, half: Math.round(h * 0.42), peek: h - 205 };
 };
 let sheetState = 'half';
+// The sheet is as tall as the space under the header, so "full" never covers the mode switch.
+function sizeSheet() {
+  const top = document.querySelector('.top').getBoundingClientRect().bottom + 52;
+  sheet.style.height = `${Math.round(innerHeight - top)}px`;
+}
 function setSheet(state) {
+  sizeSheet();
   sheetState = state;
+  document.body.dataset.sheet = state;
   const y = SNAP()[state];
   sheet.style.setProperty('--sheet-y', `${y}px`);
   document.documentElement.style.setProperty('--sheet-visible', `${sheet.offsetHeight - y}px`);
@@ -348,7 +414,7 @@ function setFilter(f) {
 
 function rowHtml(p, d, extra = '') {
   return `<li class="${selected && selected.id === p.id ? 'on' : ''}" data-id="${p.id}">
-      <span class="ic">${catOf(p.category).icon}</span>
+      ${extraOf(p) ? `<span class="ic photo" style="background-image:url('${extraOf(p).photos[0]}')" aria-hidden="true"></span>` : `<span class="ic">${catOf(p.category).icon}</span>`}
       <span class="nm"><b>${esc(p.name)}</b><small>${esc([p.type, p.price, p.rating ? `★ ${p.rating}` : ''].filter(Boolean).join(' · '))}</small></span>
       <span class="dist">${d === null ? '' : `${distText(d)}<small>${T(`${walkMin(d)} min`, `${walkMin(d)}分钟`)}</small>`}</span>
       <button type="button" class="add ${plan.includes(p.id) ? 'in' : ''}" data-add="${p.id}" aria-label="${T('Add to plan', '加进行程')}">${plan.includes(p.id) ? '✓' : '+'}</button>${extra}
@@ -391,7 +457,7 @@ function choose(p, tell) {
   // ("take me there" right after the train: you're close now, so it's walking again)
   renderPlaceCard();
   renderList();
-  if (sheetState === 'peek') setSheet('half');
+  if (extraOf(p)) setSheet('full'); else if (sheetState === 'peek') setSheet('half');
   if (tell) speak(describe(p, here) + travelSentence());
 }
 function unchoose() {
@@ -403,7 +469,7 @@ function unchoose() {
 
 function travelSentence() {
   if (!travel) return '';
-  const w = ` ${T(`About ${travel.walkMin} minutes' walk.`, `走路大约${travel.walkMin}分钟。`)}`;
+  const w = ` ${T(`About ${travel.walkMin} minute${travel.walkMin === 1 ? '' : 's'} on foot.`, `走路大约${travel.walkMin}分钟。`)}`;
   if (!travel.transit || travel.walkMin <= 25) return w;
   return `${travel.walkMin <= 60 ? w : ''} ${T(`By train about ${travel.transit.minutes} minutes — ${travel.transit.catchText}.`, `坐车大约${travel.transit.minutes}分钟——${travel.transit.catchText}。`)}`;
 }
@@ -412,21 +478,37 @@ function renderPlaceCard() {
   const card = document.getElementById('place-card');
   const rail = document.getElementById('rail');
   document.body.classList.toggle('has-rail', !!selected);
+  document.body.classList.toggle('has-card', !!selected);
   if (!selected) { card.hidden = true; rail.hidden = true; return; }
   const p = selected;
   const d = here ? meters(here, p) : null;
   const t = travel && travel.transit;
   card.hidden = false;
-  const facts = [d === null ? '' : distText(d), p.rating ? `${p.rating}★` : '', p.price || ''].filter(Boolean).join(' · ');
+  const x = extraOf(p);
+  const facts = [d === null ? '' : `${distText(d)} · ${T(`${walkMin(d)} min walk`, `走路${walkMin(d)}分钟`)}`, p.rating ? `${p.rating}★` : '', p.price || ''].filter(Boolean).join(' · ');
+  const photos = x ? x.photos : [];
   card.innerHTML = `
-    <button type="button" class="pc-close" aria-label="Close">✕</button>
-    <h2>${catOf(p.category).icon} ${esc(p.name)}</h2>
-    <div class="pc-sub">${esc(facts)}</div>
-    ${way === 'transit' && t ? `<div class="pc-catch">🚆 ${esc(t.chip)} <span>→ ${clock(t.arrive)}</span></div>` : ''}
-    <div class="pc-btns">
-      <button type="button" data-act="go">${T('Go', '出发')}</button>
-      <button type="button" data-act="plan" class="ghost">${plan.includes(p.id) ? T('✓ Planned', '✓ 已加') : T('+ Plan', '+ 行程')}</button>
+    ${photos.length ? `<div class="pc-photos" tabindex="0" aria-label="${T('Photos', '照片')}">${photos.map((src, i) => `<img src="${src}" alt="${esc(p.name)} ${i + 1}" loading="lazy">`).join('')}</div>
+      ${photos.length > 1 ? `<div class="pc-dots">${photos.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
+      <span class="pc-credit">${T('Photos: web', '图片来自网络')}</span>`
+    : `<div class="pc-noimg" aria-hidden="true">${catOf(p.category).icon}</div>`}
+    <button type="button" class="pc-close" aria-label="${T('Close', '关闭')}">✕</button>
+    <div class="pc-body">
+      <h2>${esc(p.name)}</h2>
+      <div class="pc-sub">${esc(facts)}</div>
+      <div class="pc-src">♡ ${esc(sourceLabel(p))}</div>
+      ${x ? `<p class="pc-why">${esc(T(x.why.en, x.why.zh))}</p><div class="pc-try"><b>${T('Try', '推荐')}</b> ${esc(T(x.try.en, x.try.zh))}</div>` : ''}
+      ${way === 'transit' && t ? `<div class="pc-catch">🚆 ${esc(t.chip)} <span>→ ${clock(t.arrive)}</span></div>` : ''}
+      <div class="pc-btns">
+        <a class="pc-go" data-act="maps" href="${mapsUrl(p)}" target="_blank" rel="noopener">Google Maps ↗</a>
+        <button type="button" data-act="plan" class="ghost">${plan.includes(p.id) ? T('✓ Planned', '✓ 已加') : T('+ Plan', '+ 行程')}</button>
+      </div>
     </div>`;
+  const strip = card.querySelector('.pc-photos');
+  if (strip) strip.addEventListener('scroll', () => {
+    const i = Math.round(strip.scrollLeft / strip.clientWidth);
+    card.querySelectorAll('.pc-dots i').forEach((dot, k) => dot.classList.toggle('on', k === i));
+  }, { passive: true });
   rail.hidden = false;
   const fmt = (m) => (m > 90 ? `${(m / 60).toFixed(1)}h` : `${m}′`);
   document.getElementById('rail-walk').textContent = travel ? fmt(travel.walkMin) : '–';
@@ -440,7 +522,6 @@ document.getElementById('place-card').addEventListener('click', (e) => {
   if (e.target.closest('.pc-close')) return unchoose();
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'plan') togglePlan(selected);
-  if (act === 'go') goSelected();
 });
 document.getElementById('rail').addEventListener('click', (e) => {
   if (e.target.closest('.rail-close')) return unchoose();
@@ -451,24 +532,29 @@ document.getElementById('rail').addEventListener('click', (e) => {
   if (way === 'transit' && travel?.transit) speak(`${travel.transit.catchText}. ${T(`You'd arrive at ${clock(travel.transit.arrive)}.`, `${clock(travel.transit.arrive)}到。`)}`);
 });
 
-// "Go": walk there — or, by train, walk to the station and say which train.
+// "Go": Walkie doesn't do turn-by-turn. It says roughly where it is and hands off to Google Maps.
+function mapsUrl(p) {
+  const dest = encodeURIComponent(p.address ? `${p.name}, ${p.address}` : p.name);
+  return `https://www.google.com/maps/dir/?api=1&destination=${dest}&travelmode=${way === 'transit' ? 'transit' : 'walking'}`;
+}
 function goSelected() {
   const p = selected;
   if (!p) return;
   const t = travel && travel.transit;
-  if (way === 'transit' && t && t.firstStop) {
-    startNav({ ...t.firstStop, category: 'other', type: '' }, { then: T(`${t.catchText}, then you arrive at ${p.name} around ${clock(t.arrive)}.`, `${t.catchText}，大约${clock(t.arrive)}到${p.name}。`) });
-  } else if (way === 'transit' && t) {
-    // No station on file for this ride: say how, don't walk you 10 km.
-    speak(T(`${p.name} is about ${t.minutes} minutes away by subway. ${t.catchText}. When you get off the train, say “take me there” and I'll walk you the rest.`,
-      `${p.name}坐地铁大约${t.minutes}分钟。${t.catchText}。下车后说“带我去”，我再带你走剩下的路。`));
-  } else if (travel && travel.walkMin > 60 && t) {
-    way = 'transit';
-    renderPlaceCard();
-    goSelected();
-  } else {
-    startNav(p);
-  }
+  const d = here ? meters(here, p) : null;
+  let say;
+  if (way === 'transit' && t) {
+    say = T(`${p.name} is about ${t.minutes} minutes away by train. ${t.catchText}.`, `${p.name}坐车大约${t.minutes}分钟。${t.catchText}。`);
+  } else if (d !== null && d < 40) {
+    say = T(`${p.name} is right here.`, `${p.name}就在这里。`);
+  } else if (d !== null) {
+    say = T(`${p.name} is about ${minText(d)} ${compass(bearing(here, p))} on foot.`, `${p.name}往${compass(bearing(here, p))}走大约${minText(d)}。`);
+  } else say = p.name;
+  speak(`${say} ${T('Tap “Google Maps” on the card for directions.', '点卡片上的「Google Maps」看路线。')}`);
+  renderPlaceCard();
+  const go = document.querySelector('#place-card .pc-go');
+  if (go) { go.classList.remove('pulse'); void go.offsetWidth; go.classList.add('pulse'); }
+  if (sheetState !== 'full') setSheet('full');
 }
 
 function togglePlan(p) {
@@ -506,13 +592,24 @@ const told = loadJson('walkTold', {}); // place id -> time last told
 let lastAlertAt = 0;
 let askFor = null;
 
+let awake = null;
+async function keepAwake() {
+  try {
+    if (!alertsOn || document.visibilityState !== 'visible' || awake) return;
+    awake = await navigator.wakeLock?.request('screen');
+    awake?.addEventListener?.('release', () => { awake = null; });
+  } catch (e) { awake = null; }
+}
+document.addEventListener('visibilitychange', keepAwake);
 function setAlerts(on) {
   alertsOn = on;
   saveJson('walkAlerts', on);
   const b = document.getElementById('alert-btn');
   b.textContent = on ? T('🔔 Tell me what I pass', '🔔 经过时提醒我') : T('🔕 Quiet', '🔕 不提醒');
   b.classList.toggle('off', !on);
+  if (on) keepAwake(); else { try { awake?.release(); } catch (e) { /* ok */ } awake = null; }
 }
+document.getElementById('voice-pick').addEventListener('change', (e) => pickVoice(e.target.value));
 document.getElementById('alert-btn').addEventListener('click', () => {
   setAlerts(!alertsOn);
   speak(alertsOn ? T('I\'ll tell you when you pass a saved place.', '经过收藏的地方时我会提醒你。') : T('Okay, I\'ll stay quiet.', '好的，我不主动提醒了。'));
@@ -524,7 +621,7 @@ function maybeAlert() {
   if (now - lastAlertAt < ALERT.gapMs) return;
   const hit = places
     .map((p) => ({ p, d: meters(here, p) }))
-    .filter(({ p, d }) => d <= ALERT.radius && !(now - (told[p.id] || 0) < ALERT.quietMs))
+    .filter(({ p, d }) => isMine(p) && d <= ALERT.radius && !(now - (told[p.id] || 0) < ALERT.quietMs))
     .sort((a, b) => a.d - b.d)[0];
   if (!hit) return;
   told[hit.p.id] = now;
@@ -537,6 +634,7 @@ function maybeAlert() {
 function askGo(p, sentence) {
   askFor = p;
   choose(p, false);
+  setSheet('half');
   const d = here ? meters(here, p) : null;
   document.getElementById('ask-text').innerHTML = `<b>${catOf(p.category).icon} ${esc(p.name)}</b><small>${d === null || d < 40 ? T('Right here', '就在旁边') : distText(d)} · ${T('go?', '去看看？')}</small>`;
   document.getElementById('ask-yes').textContent = T('Go', '去');
@@ -578,6 +676,7 @@ function setLang(l) {
   document.querySelector('[data-mode="plan"]').textContent = T('Plan my day', '规划行程');
   document.getElementById('heard').textContent = T('Ask me anything nearby', '点一下，问附近有什么');
   setAlerts(alertsOn);
+  renderVoicePick();
   renderChips();
   renderList();
   renderPlaceCard();
@@ -594,6 +693,7 @@ document.getElementById('loc-source').addEventListener('change', (e) => {
   useSource(e.target.value);
 });
 document.querySelectorAll('#start [data-lang]').forEach((b) => b.addEventListener('click', () => {
+  keepAwake();
   document.getElementById('start').hidden = true;
   setLang(b.dataset.lang);
   setSheet('half');

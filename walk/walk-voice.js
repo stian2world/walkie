@@ -9,7 +9,7 @@
 //   take me there / 带我去 · take me to H Mart / 带我去 H Mart
 //   add it to my plan / 加进行程 · what's my plan / 我的行程
 //   how far? / 还有多远 · where am I / 我在哪 · stop / 停止导航
-//   be quiet / 别提醒了 · tell me when I pass things / 提醒我 · repeat / 再说一遍
+//   change voice / 换个声音 · be quiet / 别提醒了 · tell me when I pass things / 提醒我 · repeat / 再说一遍
 
 const Rec = window.SpeechRecognition || window.webkitSpeechRecognition;
 let rec = null;
@@ -49,13 +49,15 @@ micBtn.addEventListener('click', () => {
 // --- understanding --------------------------------------------------------------------
 
 const CAT_WORDS = [
-  ['fun', /好玩|玩的|有趣|有意思|something fun|fun things|\bfun\b|things to do|entertain/],
-  ['see', /好看|看的|景点|风景|sights?|things to see|sightseeing|attractions?/],
-  ['cafe', /甜品|甜点|咖啡|奶茶|蛋糕|面包|cafe|café|coffee|dessert|bakery|bakeries|sweet|bubble tea|boba|tea/],
-  ['food', /好吃|吃的|吃饭|餐厅|饭店|美食|饿|food|eat|restaurant|lunch|dinner|breakfast|hungry/],
+  // Order matters: the first match wins ("eat something sweet" → café, not food).
+  ['rest', /安静|坐(?!车|地铁|公交|船|飞机|火车)|歇|休息|放松|发呆|累了|好累|走累|quiet|\bsit\b|sit down|\brest\b|relax|chill|take a break|tired/],
+  ['fun', /好玩|玩的|有趣|有意思|无聊|something fun|fun things|\bfun\b|things to do|entertain|bored/],
+  ['see', /好看|看的|景点|风景|拍照|出片|sights?|things to see|sightseeing|attractions?|photos?|pretty|view/],
+  ['cafe', /甜|糖|蛋糕|面包|冰淇淋|冰激凌|雪糕|咖啡|奶茶|拿铁|抹茶|下午茶|喝点|喝的|cafe|café|coffee|latte|matcha|dessert|sweet|sugar|cake|pastr|bakery|bakeries|ice cream|gelato|donut|cookie|bubble tea|boba|\btea\b|drink/],
+  ['food', /好吃|吃的|吃饭|吃点|餐厅|饭店|美食|饿|饭|面|火锅|拉面|午餐|晚餐|早餐|夜宵|food|eat|restaurant|lunch|dinner|breakfast|brunch|hungry|starving|noodle|ramen|pizza|burger|dumpling|snack/],
   ['market', /超市|市场|水果|买菜|菜市场|market|grocery|groceries|supermarket|fruit|trader joe/],
-  ['park', /公园|花园|绿地|park|garden|green/],
-  ['museum', /博物馆|美术馆|展览|museum|gallery|galleries|exhibit/],
+  ['park', /公园|花园|绿地|草地|散步|park|garden|green|walk around|stroll/],
+  ['museum', /博物馆|美术馆|展览|艺术|museum|gallery|galleries|exhibit|\bart\b/],
   ['theater', /剧院|电影|演出|剧场|话剧|音乐剧|theater|theatre|movie|cinema|show|broadway/],
   ['shop', /购物|逛街|商场|买东西|shop|store|mall/],
 ];
@@ -100,7 +102,8 @@ function handle(raw) {
   if (/where am i|我在哪|这是哪/.test(t)) return whereAmI();
 
   // Alerts on / off
-  if (/be quiet|stop telling|stop alerts|mute|安静|别提醒|不要提醒|别说话|关掉提醒/.test(t)) { setAlerts(false); return speak(T('Okay, I\'ll stay quiet until you ask.', '好的，我先不主动提醒了。')); }
+  if (/change (the |your )?voice|another voice|different voice|switch voice|换个声音|换声音|换一个声音|换个人/.test(t)) return nextVoice();
+  if (/be quiet|stop telling|stop alerts|mute|安静点|安静一下|别提醒|不要提醒|别说话|关掉提醒/.test(t)) { setAlerts(false); return speak(T('Okay, I\'ll stay quiet until you ask.', '好的，我先不主动提醒了。')); }
   if (/tell me when|turn on alerts|remind me|提醒我|打开提醒/.test(t)) { setAlerts(true); return speak(T('I\'ll tell you when you pass a saved place.', '经过收藏的地方时我会提醒你。')); }
 
   // Plan
@@ -138,7 +141,9 @@ function handle(raw) {
   // Tell me more
   const askKind = CAT_WORDS.some(([, re]) => re.test(t));
   if (!askKind && /tell me (more|about)|more about|what is it|what'?s there|介绍|是什么|怎么样|详细/.test(t)) {
-    return selected ? speak(describe(selected, here)) : speak(T('Ask me what\'s nearby first.', '先问我附近有什么吧。'));
+    if (!selected) return speak(T('Ask me what\'s nearby first.', '先问我附近有什么吧。'));
+    const x = extraOf(selected);
+    return speak(x ? `${selected.name}${T('. ', '。')}${T(x.why.en, x.why.zh)} ${T(`Try: ${x.try.en}.`, `推荐：${x.try.zh}。`)} ${T('Say “add it to my plan” or “take me there”.', '可以说“加进行程”或者“带我去”。')}` : describe(selected, here));
   }
 
   // What's nearby (optionally of a kind)

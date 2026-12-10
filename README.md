@@ -10,6 +10,7 @@ A phone web app for walking around NYC with your saved places:
 
 ```
 index.html            the app (open this)
+img/places/           photos for the places near 23rd St
 manifest.webmanifest  "Add to Home Screen" name + icon
 icons/                app icons
 walk/                 app code + styles
@@ -21,3 +22,9 @@ netlify.toml          Netlify settings
 ## Deploy
 
 Upload **everything in this folder** (keep the sub-folders) to the root of a GitHub repo connected to Netlify. Open the Netlify URL on your phone in Safari (GPS + microphone need https), then Share → Add to Home Screen.
+
+## Photo credits
+
+Photos in `img/places/` were collected from the web (restaurant sites, press and review pages,
+Madison Square Park photo by Joe Lengeling / AIA New York, MoMath) for a class demo only.
+They are labelled "Photos: web" in the app. Replace them with your own photos before any public or commercial use.

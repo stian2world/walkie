@@ -91,6 +91,7 @@
     <div class="sheet-foot">
       <select id="loc-source" aria-label="Location">
         <option value="gps">📍 Real GPS</option>
+        <option value="demo:40.7414,-73.9897">🧪 Pretend: 23rd St · Flatiron (SVA)</option>
         <option value="demo:40.7593,-73.8303">🧪 Pretend: Flushing–Main St</option>
         <option value="demo:40.7359,-73.9906">🧪 Pretend: Union Square</option>
         <option value="demo:40.7570,-73.9860">🧪 Pretend: Times Square</option>
@@ -98,8 +99,9 @@
         <option value="demo:40.7794,-73.9632">🧪 Pretend: The Met</option>
         <option value="demo:40.7194,-74.0430">🧪 Pretend: Grove St (home)</option>
       </select>
+      <select id="voice-pick" aria-label="Voice"><option>🔊 Voice</option></select>
       <button id="alert-btn" type="button" class="ghost">🔔 Tell me what I pass</button>
-      <span class="ver">version Dec 10 · walkie 7</span>
+      <span class="ver">version Dec 10 · walkie 9</span>
     </div>
   </main>
 
@@ -120,7 +122,7 @@
     <div class="start-btns">
       <button type="button" data-lang="en">Start in English</button>
       <button type="button" data-lang="zh" class="ghost">用中文开始</button>
-      <p class="ver">version Dec 10 · walkie 7</p>
+      <p class="ver">version Dec 10 · walkie 9</p>
     </div>
   </div>
   </div>
@@ -132,6 +134,7 @@
   <script src="data/map-geo.js"></script>
   <script src="data/my-places.js"></script>
   <script src="data/more-places.js"></script>
+  <script src="data/place-extras.js"></script>
   <script src="walk/walk-core.js"></script>
   <script src="walk/walk-trip.js"></script>
   <script src="walk/walk-nav.js"></script>

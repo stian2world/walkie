@@ -17,16 +17,12 @@
 <body>
   <div id="map"></div>
 
-  <!-- Top: where you are + the two modes -->
+  <!-- Top: where you are -->
   <header class="top">
     <div class="where-pill">
       <svg viewBox="0 0 24 24" class="pin-ico" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 1 0-14 0c0 5.8 7 12 7 12z" fill="currentColor"/><circle cx="12" cy="10" r="2.6" fill="#fff"/></svg>
       <span id="where-text">Walkie</span>
       <button id="lang-btn" type="button" class="mini" aria-label="切换到中文 / Switch language">中</button>
-    </div>
-    <div class="modes" role="tablist" aria-label="Mode">
-      <button type="button" role="tab" aria-selected="true" data-mode="explore" class="on">Explore</button>
-      <button type="button" role="tab" aria-selected="false" data-mode="plan">Plan my day</button>
     </div>
   </header>
 
@@ -56,53 +52,61 @@
   <!-- "You're near … — go?" -->
   <section id="ask-card" role="alert" hidden>
     <div class="ask-text" id="ask-text"></div>
-    <div class="ask-btns"><button type="button" id="ask-yes">Go</button><button type="button" id="ask-no" class="ghost">Not now</button></div>
+    <div class="ask-btns"><button type="button" id="ask-yes">Look</button><button type="button" id="ask-add" class="ghost">+ Today</button><button type="button" id="ask-no" class="ghost">Not now</button></div>
+  </section>
+
+  <!-- "Added to today" -->
+  <div id="toast" role="status" hidden></div>
+  <section hidden>
   </section>
 
   <!-- Bottom sheet: drag up / down -->
-  <main id="sheet" aria-label="Places">
+  <main id="sheet" aria-label="Today’s plan">
     <button id="mic" type="button" aria-label="Talk"><svg viewBox="0 0 24 24" width="30" height="30" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3" fill="currentColor"/><path d="M6 11a6 6 0 0 0 12 0M12 17v4M8.5 21h7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></button>
     <button type="button" class="grab" aria-label="Show more or less of the list" aria-expanded="true"><span></span></button>
-    <div id="caption"><div id="heard">Ask me anything nearby</div><div id="said"></div></div>
+    <div id="caption"><div id="heard">Ask me to plan your day</div><div id="said"></div></div>
 
     <div id="place-card" hidden></div>
 
     <!-- Explore -->
-    <div class="pane" data-pane="explore">
+    <div class="pane" data-pane="explore" hidden>
       <div id="chips" class="chips"></div>
       <ol id="nearby" class="list"></ol>
     </div>
 
     <!-- Plan my day -->
-    <div class="pane" data-pane="plan" hidden>
+    <div class="pane" data-pane="plan">
       <div class="plan-head">
         <h3 id="plan-title">Today's plan</h3>
         <div class="plan-btns">
-          <button type="button" id="arrange-btn">Arrange</button>
+          <button type="button" id="clear-btn" class="ghost danger">Clear</button>
           <button type="button" id="export-btn" class="ghost">Export</button>
         </div>
       </div>
       <ol id="day" class="day"></ol>
-      <h4 class="add-title" id="add-title">Add from your saved places</h4>
-      <div id="plan-chips" class="chips"></div>
-      <ol id="plan-pick" class="list"></ol>
+      <div id="add-box">
+        <h4 class="add-title" id="add-title">Add places · nearby first</h4>
+        <div id="plan-chips" class="chips"></div>
+        <ol id="plan-pick" class="list"></ol>
+      </div>
+      <div class="sheet-foot">
+        <select id="loc-source" aria-label="Location">
+          <option value="gps">📍 Real GPS</option>
+          <option value="walk:23rd">🧪 Demo walk: 23rd St (things pop up)</option>
+          <option value="demo:40.7414,-73.9897">🧪 Pretend: 23rd St · Flatiron (SVA)</option>
+          <option value="demo:40.7593,-73.8303">🧪 Pretend: Flushing–Main St</option>
+          <option value="demo:40.7359,-73.9906">🧪 Pretend: Union Square</option>
+          <option value="demo:40.7570,-73.9860">🧪 Pretend: Times Square</option>
+          <option value="demo:40.7527,-73.9772">🧪 Pretend: Grand Central</option>
+          <option value="demo:40.7794,-73.9632">🧪 Pretend: The Met</option>
+          <option value="demo:40.7194,-74.0430">🧪 Pretend: Grove St (home)</option>
+        </select>
+        <select id="voice-pick" aria-label="Voice"><option>🔊 Voice</option></select>
+        <button id="alert-btn" type="button" class="ghost">🔔 Tell me what I pass</button>
+        <span class="ver">version Dec 16 · walkie 22</span>
+      </div>
     </div>
 
-    <div class="sheet-foot">
-      <select id="loc-source" aria-label="Location">
-        <option value="gps">📍 Real GPS</option>
-        <option value="demo:40.7414,-73.9897">🧪 Pretend: 23rd St · Flatiron (SVA)</option>
-        <option value="demo:40.7593,-73.8303">🧪 Pretend: Flushing–Main St</option>
-        <option value="demo:40.7359,-73.9906">🧪 Pretend: Union Square</option>
-        <option value="demo:40.7570,-73.9860">🧪 Pretend: Times Square</option>
-        <option value="demo:40.7527,-73.9772">🧪 Pretend: Grand Central</option>
-        <option value="demo:40.7794,-73.9632">🧪 Pretend: The Met</option>
-        <option value="demo:40.7194,-74.0430">🧪 Pretend: Grove St (home)</option>
-      </select>
-      <select id="voice-pick" aria-label="Voice"><option>🔊 Voice</option></select>
-      <button id="alert-btn" type="button" class="ghost">🔔 Tell me what I pass</button>
-      <span class="ver">version Dec 10 · walkie 9</span>
-    </div>
   </main>
 
   <div id="start" role="dialog" aria-modal="true" aria-label="Walkie">
@@ -118,16 +122,18 @@
           </g>
         </svg>
       </div>
+      <h1 class="start-name">Walkie</h1>
     </div>
     <div class="start-btns">
       <button type="button" data-lang="en">Start in English</button>
       <button type="button" data-lang="zh" class="ghost">用中文开始</button>
-      <p class="ver">version Dec 10 · walkie 9</p>
+      <p class="ver">version Dec 16 · walkie 22</p>
     </div>
   </div>
   </div>
 
   <script src="vendor/maplibre-gl.js"></script>
+  <script src="settings.js"></script>
   <script src="data/config.js"></script>
   <script src="data/routes.js"></script>
   <script src="data/subway.js"></script>
@@ -135,10 +141,12 @@
   <script src="data/my-places.js"></script>
   <script src="data/more-places.js"></script>
   <script src="data/place-extras.js"></script>
+  <script src="data/landmarks.js"></script>
   <script src="walk/walk-core.js"></script>
   <script src="walk/walk-trip.js"></script>
   <script src="walk/walk-nav.js"></script>
   <script src="walk/walk-plan.js"></script>
+  <script src="walk/walk-route.js"></script>
   <script src="walk/walk-voice.js"></script>
 </body>
 </html>

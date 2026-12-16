@@ -90,8 +90,9 @@ function handle(raw) {
   if (/说英文|英文|英语|speak english|in english/.test(t) && lang !== 'en') { setLang('en'); return speak('Okay, English.'); }
 
   // The two modes
-  if (/plan (my|the) day|plan mode|planning|规划|计划|排行程模式/.test(t) && !/\badd\b|arrange|加|排/.test(t)) { setMode('plan'); return speak(T('Plan my day. Add places, then say “arrange my day”.', '规划行程。先加地方，再说“帮我排一下”。')); }
-  if (/explore|look around|wander|逛逛|随便走走|探索/.test(t)) { setMode('explore'); return tellNearby('all'); }
+  if (/plan (my|the) day|plan mode|planning|规划|计划|排行程模式/.test(t) && !/\badd\b|arrange|加|排/.test(t)) { setMode('plan'); return speak(T('Add places, then hold and drag a stop to change the order — or say “arrange my day”.', '先加地方，再长按拖动来改顺序，或者说“帮我排一下”。')); }
+  if (/explore|look around|wander|逛逛|随便走走|探索/.test(t)) return tellNearby('all');
+  if (/(clear|cancel|delete|reset|start over).*(plan|day|all)|清空|取消行程|删掉行程|重新开始/.test(t)) { setMode('plan'); return clearPlan(); }
   if (/arrange|organi[sz]e|帮我排|排一下|安排|排序/.test(t)) { setMode('plan'); return arrange(); }
   if (/^export|google calendar|导出|存进日历|放进日历/.test(t)) { setMode('plan'); return speak(T('Tap “Export” to save your day to the calendar.', '点“导出”就能把行程存进日历。')); }
 
@@ -138,12 +139,19 @@ function handle(raw) {
   }
   if (/^(no|not now|nope|later)\b|不用|不去|下次|算了/.test(t) && askFor) { closeAsk(); return speak(T('Okay.', '好的。')); }
 
+  // How do I find it / 怎么找
+  if (/how (do|can|will) i (find|spot|recogni[sz]e)|find it|what'?s (it )?near|landmark|怎么找|在哪|附近有什么地标|好不好找|旁边是什么/.test(t)) {
+    const p = selected || askFor || lastList[listCursor];
+    if (!p) return speak(T('Pick a place first.', '先选一个地方。'));
+    const f = findSentence(p);
+    return speak(f ? `${p.name}${T('. ', '。')}${f}` : T(`${p.address || p.name}.`, `${p.address || p.name}。`));
+  }
   // Tell me more
   const askKind = CAT_WORDS.some(([, re]) => re.test(t));
   if (!askKind && /tell me (more|about)|more about|what is it|what'?s there|介绍|是什么|怎么样|详细/.test(t)) {
     if (!selected) return speak(T('Ask me what\'s nearby first.', '先问我附近有什么吧。'));
     const x = extraOf(selected);
-    return speak(x ? `${selected.name}${T('. ', '。')}${T(x.why.en, x.why.zh)} ${T(`Try: ${x.try.en}.`, `推荐：${x.try.zh}。`)} ${T('Say “add it to my plan” or “take me there”.', '可以说“加进行程”或者“带我去”。')}` : describe(selected, here));
+    return speak(x ? `${selected.name}${T('. ', '。')}${T(x.why.en, x.why.zh)} ${T(`Try: ${x.try.en}.`, `推荐：${x.try.zh}。`)} ${findSentence(selected)} ${T('Say “add it to my plan” or “take me there”.', '可以说“加进行程”或者“带我去”。')}` : describe(selected, here));
   }
 
   // What's nearby (optionally of a kind)
@@ -161,7 +169,6 @@ function handle(raw) {
 
 function tellNearby(f) {
   if (!here) return speak(T('I don\'t know where you are yet.', '还不知道你在哪里。'));
-  if (mode !== 'explore') setMode('explore');
   setFilter(f);
   const rows = nearby(f, 3);
   const g = GROUPS[f] || CATS.find((c) => c.id === f);

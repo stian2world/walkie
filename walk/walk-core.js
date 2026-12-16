@@ -59,6 +59,94 @@ function extraOf(p) {
   return x && (!x.at || (p.address || '').includes(x.at)) ? x : null;
 }
 const isMine = (p) => (p.lists || []).some((l) => l !== 'Suggested');
+// Price: from the place notes when we have them, else Google's range ("$10–20", "$100+").
+function priceOf(p) {
+  const x = extraOf(p);
+  if (x && x.price) return x.price;
+  const m = String(p.price || '').match(/\$(\d+)(?:[–-](\d+)|\+)?/);
+  if (!m) return null;
+  const min = +m[1]; const max = m[2] ? +m[2] : Math.round(min * 1.5);
+  return { min, max, label: { en: `${p.price} per person`, zh: `人均 ${p.price}` } };
+}
+const priceText = (p) => { const pr = priceOf(p); return pr ? T(pr.label.en, pr.label.zh) : ''; };
+// Real landmarks right around a place (nearest first, within `within` m) — to recognise it when you get there.
+function landmarksNear(p, n = 3, within = 250) {
+  const pool = (typeof LANDMARKS === 'undefined' ? [] : LANDMARKS).concat(osmLandmarks[osmKey(p)] || []);
+  const near = pool
+    .filter((l) => !p.name.toLowerCase().includes(l.name.toLowerCase().split(' (')[0].toLowerCase()) && !l.name.toLowerCase().includes(p.name.toLowerCase()))
+    .map((l) => ({ l, d: meters(p, l) }))
+    .sort((a, b) => a.d - b.d);
+  const close = near.filter((x) => x.d <= within);
+  // Quiet streets: if almost nothing is that close, reach a little further.
+  return (close.length >= 2 ? close : near.filter((x) => x.d <= within * 1.8)).slice(0, n);
+}
+
+// Anywhere without hand-picked landmarks, ask OpenStreetMap what's around:
+// stations, parks, churches, city halls, museums, big stores, tall towers.
+// Cached on the phone, so each place is looked up once.
+const osmKey = (p) => `${p.lat.toFixed(4)},${p.lng.toFixed(4)}`;
+const osmLandmarks = loadJson('walkOsmLm', {});
+const osmPending = new Set();
+function osmArt(t, name) {
+  const n = (name || '').toLowerCase();
+  if (t.railway === 'station' || t.public_transport === 'station' || t.station) return n.includes('path') || t.network === 'PATH' ? ['path', '🚆'] : ['subway', '🚇'];
+  if (t.leisure === 'park' || t.leisure === 'garden') return ['park', '🌳'];
+  if (t.amenity === 'place_of_worship') return ['church', '⛪'];
+  if (t.amenity === 'townhall' || t.amenity === 'courthouse') return ['cityhall', '🏛'];
+  if (t.amenity === 'clock') return ['clock', '🕰'];
+  if (/supermarket|mall|department_store/.test(t.shop || '')) return ['market', '🛒'];
+  if (t.tourism === 'artwork' || t.historic === 'memorial' || t.historic === 'monument') return ['obelisk', '🗿'];
+  if (t['building:levels'] && +t['building:levels'] >= 20) return ['glasstower', '🏙'];
+  if (t.amenity === 'marketplace' || t.highway === 'pedestrian' || t.place === 'square') return ['plaza', '🏮'];
+  return ['brownstone', '🏛'];
+}
+async function fetchOsmLandmarks(p) {
+  const key = osmKey(p);
+  if (osmLandmarks[key] || osmPending.has(key)) return null;
+  const curated = (typeof LANDMARKS === 'undefined' ? [] : LANDMARKS).filter((l) => meters(p, l) <= 250).length;
+  if (curated >= 2) return null;
+  osmPending.add(key);
+  const a = `(around:300,${p.lat},${p.lng})`;
+  const q = `[out:json][timeout:12];(
+    nwr${a}["name"]["railway"="station"]; nwr${a}["name"]["public_transport"="station"];
+    nwr${a}["name"]["leisure"~"^(park|garden)$"]; nwr${a}["name"]["amenity"~"^(place_of_worship|townhall|courthouse|library|theatre|marketplace|clock)$"];
+    nwr${a}["name"]["tourism"~"^(attraction|museum|artwork|gallery)$"]; nwr${a}["name"]["historic"];
+    nwr${a}["name"]["shop"~"^(supermarket|mall|department_store)$"]; way${a}["name"]["building:levels"~"^([2-9][0-9])$"];
+    way${a}["name"]["highway"="pedestrian"]; nwr${a}["name"]["place"="square"];
+  );out center 60;`;
+  try {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), 12000);
+    const r = await fetch('https://overpass-api.de/api/interpreter', { method: 'POST', body: 'data=' + encodeURIComponent(q), headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, signal: ctrl.signal });
+    clearTimeout(timer);
+    if (!r.ok) throw new Error(r.status);
+    const seen = new Set();
+    const list = (await r.json()).elements
+      .map((e) => ({ t: e.tags || {}, lat: e.lat ?? e.center?.lat, lng: e.lon ?? e.center?.lon }))
+      .filter((e) => e.lat && e.t.name && e.t.name.toLowerCase() !== p.name.toLowerCase())
+      .map((e) => { const [art, icon] = osmArt(e.t, e.t.name); return { name: e.t.name, zh: e.t['name:zh'] || e.t.name, art: `img/landmarks/${art}.svg`, icon, lat: e.lat, lng: e.lng, osm: true }; })
+      .sort((x, y) => meters(p, x) - meters(p, y))
+      .filter((l) => { const k = l.name.toLowerCase().replace(/\s+(station|entrance)$/, ''); if (seen.has(k)) return false; seen.add(k); return true; })
+      .slice(0, 6);
+    osmLandmarks[key] = list;
+    saveJson('walkOsmLm', osmLandmarks);
+    return true;
+  } catch (e) {
+    return false; // offline or Overpass busy: the card just shows what it has
+  } finally {
+    osmPending.delete(key);
+  }
+}
+const landmarkLine = (p, x) => (x.d < 35
+  ? T(`${x.l.name} — right there`, `${x.l.zh}，就在旁边`)
+  : T(`${x.l.name} — ${Math.round(x.d / 10) * 10} m ${compass(bearing(p, x.l))}`, `${x.l.zh}：往${compass(bearing(p, x.l))}${Math.round(x.d / 10) * 10}米`));
+function findSentence(p) {
+  const x = extraOf(p);
+  const lm = landmarksNear(p, 2);
+  const how = x && x.find ? T(x.find.en, x.find.zh) : '';
+  const near = lm.length ? T(`Nearby: ${lm.map((y) => y.l.name).join(' and ')}.`, `旁边有${lm.map((y) => y.l.zh).join('和')}。`) : '';
+  return [how, near].filter(Boolean).join(' ');
+}
 function sourceLabel(p) {
   const l = p.lists || [];
   if (l.includes('美食地图')) return T('From your friend’s food map', '来自朋友的美食地图');
@@ -172,7 +260,7 @@ function describe(p, here) {
   const where = d === null ? '' : close ? T(', right here', '，就在这里') : T(`, ${distText(d)} ${compass(bearing(here, p))}`, `，往${compass(bearing(here, p))}${distText(d)}`);
   const bits = [];
   if (p.type) bits.push(lang === 'zh' ? c.zh : p.type);
-  if (p.price) bits.push(p.price);
+  if (priceOf(p)) bits.push(priceText(p));
   if (p.rating) bits.push(T(`rated ${p.rating}`, `评分${p.rating}`));
   const x = extraOf(p);
   const hook = x ? T(` Known for ${x.hook.en}.`, `招牌是${x.hook.zh}。`) : '';
@@ -208,11 +296,20 @@ function useSource(value) {
         : T('Can\'t find you right now — try outside, or pick a 🧪 pretend spot.', '暂时定位不到，到室外试试，或选一个🧪模拟位置。')),
       { enableHighAccuracy: true, maximumAge: 2000, timeout: 20000 },
     );
+  } else if (value === 'walk:23rd') {
+    // 🧪 Demo walk: SVA → along 23rd St → Lysée on 21st → back up to Madison Square Park.
+    Object.keys(told).forEach((k) => delete told[k]);
+    demoWalk(DEMO_23RD, 1.4 * 5);
   } else {
     const [lat, lng] = value.slice(5).split(',').map(Number);
     setHere({ lat, lng, acc: 5, demo: true });
   }
 }
+const DEMO_23RD = [ // [lng, lat]
+  [-73.99290, 40.74295], [-73.99050, 40.74195], [-73.98990, 40.74150],
+  [-73.99040, 40.74020], [-73.98920, 40.73975], [-73.98820, 40.73925], [-73.98720, 40.73975],
+  [-73.98780, 40.74055], [-73.98800, 40.74200],
+];
 // Pretend to walk along a line of points (used by "demo walk" in navigation).
 function demoWalk(coords, speed = 1.4 * 4) {
   clearInterval(demoTimer);
@@ -262,6 +359,13 @@ map.on('load', () => {
     map.addLayer({ id: 'parks', type: 'fill', source: 'omt', 'source-layer': 'park', paint: { 'fill-color': '#DDEFD9' } }, 'shore');
     map.addLayer({ id: 'roads-minor', type: 'line', source: 'omt', 'source-layer': 'transportation', minzoom: 13, filter: ['in', ['get', 'class'], ['literal', ['minor', 'tertiary', 'service', 'path']]], paint: { 'line-color': '#FFFFFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 13, 1, 17, 8] } });
     map.addLayer({ id: 'roads-major', type: 'line', source: 'omt', 'source-layer': 'transportation', minzoom: 10, filter: ['in', ['get', 'class'], ['literal', ['primary', 'secondary', 'trunk', 'motorway']]], paint: { 'line-color': '#FFFFFF', 'line-width': ['interpolate', ['linear'], ['zoom'], 10, 1, 17, 12] } });
+    map.addLayer({ id: 'buildings-3d', type: 'fill-extrusion', source: 'omt', 'source-layer': 'building', minzoom: 14.5,
+      paint: {
+        'fill-extrusion-color': ['interpolate', ['linear'], ['coalesce', ['get', 'render_height'], 10], 0, '#E8EDF7', 60, '#D3DCEE', 200, '#B9C7E6'],
+        'fill-extrusion-height': ['interpolate', ['linear'], ['zoom'], 14.5, 0, 15.5, ['coalesce', ['get', 'render_height'], 10]],
+        'fill-extrusion-base': ['coalesce', ['get', 'render_min_height'], 0],
+        'fill-extrusion-opacity': 0.85,
+      } });
     map.addLayer({ id: 'street-names', type: 'symbol', source: 'omt', 'source-layer': 'transportation_name', minzoom: 14.5, layout: { 'symbol-placement': 'line', 'text-field': ['get', 'name'], 'text-font': ['Noto Sans Regular'], 'text-size': 11 }, paint: { 'text-color': '#8A94A6', 'text-halo-color': '#fff', 'text-halo-width': 1.4 } });
   } catch (e) { /* no streets */ }
   map.addSource('route', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } });
@@ -279,10 +383,13 @@ let followMe = true;
 map.on('dragstart', () => { followMe = false; });
 
 const pins = new Map();
-function drawPins(list) {
-  const keep = new Set(list.map((p) => p.id));
+// `list` gets numbers (today's stops); `extra` are plain pins (places you could add).
+function drawPins(list, extra = []) {
+  const more = extra.filter((p) => !list.includes(p));
+  const keep = new Set([...list, ...more].map((p) => p.id));
   if (selected) keep.add(selected.id);
-  const all = selected && !list.includes(selected) ? [...list, selected] : list;
+  const base = [...list, ...more];
+  const all = selected && !base.includes(selected) ? [...base, selected] : base;
   for (const [id, m] of pins) if (!keep.has(id)) { m.remove(); pins.delete(id); }
   all.forEach((p, i) => {
     let m = pins.get(p.id);
@@ -292,7 +399,7 @@ function drawPins(list) {
       el.className = 'pin';
       el.innerHTML = `<span>${catOf(p.category).icon}</span><b></b>`;
       el.setAttribute('aria-label', `${p.name}, ${catOf(p.category).en}`);
-      el.addEventListener('click', (e) => { e.stopPropagation(); choose(p, true); });
+      el.addEventListener('click', (e) => { e.stopPropagation(); if (typeof openRadial === 'function') openRadial(p); else choose(p, true); });
       m = new maplibregl.Marker({ element: el }).setLngLat([p.lng, p.lat]).addTo(map);
       el.setAttribute('aria-label', `${p.name}, ${catOf(p.category).en}`);
       pins.set(p.id, m);
@@ -302,6 +409,7 @@ function drawPins(list) {
     el.querySelector('b').textContent = n >= 0 ? n + 1 : '';
     el.querySelector('b').hidden = n < 0;
     el.classList.toggle('sel', !!selected && selected.id === p.id);
+    el.classList.toggle('stop', n >= 0);
   });
 }
 
@@ -310,7 +418,7 @@ function drawPins(list) {
 const sheet = document.getElementById('sheet');
 const SNAP = () => {
   const h = sheet.offsetHeight;
-  return { full: 0, half: Math.round(h * 0.42), peek: h - 205 };
+  return { full: 0, half: Math.round(h * 0.42), peek: h - 82 }; // peek: just the mic and “Ask me to plan your day”
 };
 let sheetState = 'half';
 // The sheet is as tall as the space under the header, so "full" never covers the mode switch.
@@ -365,16 +473,12 @@ function setSheet(state) {
 
 // --- the two modes ---------------------------------------------------------------------
 
-let mode = 'explore';
-function setMode(m) {
-  mode = m;
-  document.querySelectorAll('.modes [data-mode]').forEach((b) => { b.classList.toggle('on', b.dataset.mode === m); b.setAttribute('aria-selected', String(b.dataset.mode === m)); });
-  document.querySelectorAll('[data-pane]').forEach((p) => { p.hidden = p.dataset.pane !== m; });
-  document.body.classList.toggle('mode-plan', m === 'plan');
-  if (m === 'plan' && typeof renderDay === 'function') renderDay();
+let mode = 'plan'; // one screen now: today's plan (finding places is part of it)
+function setMode() { // kept for older callers: there is only the plan now
+  mode = 'plan';
+  if (typeof renderDay === 'function') renderDay();
   if (sheetState === 'peek') setSheet('half');
 }
-document.querySelectorAll('.modes [data-mode]').forEach((b) => b.addEventListener('click', () => setMode(b.dataset.mode)));
 
 // --- nearby list (Explore) ----------------------------------------------------------------
 
@@ -407,6 +511,7 @@ document.getElementById('chips').addEventListener('click', (e) => {
 });
 function setFilter(f) {
   filter = f;
+  if (typeof planFilter !== 'undefined') planFilter = f;
   listCursor = 0;
   renderChips();
   renderList();
@@ -415,7 +520,7 @@ function setFilter(f) {
 function rowHtml(p, d, extra = '') {
   return `<li class="${selected && selected.id === p.id ? 'on' : ''}" data-id="${p.id}">
       ${extraOf(p) ? `<span class="ic photo" style="background-image:url('${extraOf(p).photos[0]}')" aria-hidden="true"></span>` : `<span class="ic">${catOf(p.category).icon}</span>`}
-      <span class="nm"><b>${esc(p.name)}</b><small>${esc([p.type, p.price, p.rating ? `★ ${p.rating}` : ''].filter(Boolean).join(' · '))}</small></span>
+      <span class="nm"><b>${esc(p.name)}</b><small>${esc([priceOf(p) ? priceText(p).replace(/ per person|人均 /g, '') : '', p.type, p.rating ? `★ ${p.rating}` : ''].filter(Boolean).join(' · '))}</small></span>
       <span class="dist">${d === null ? '' : `${distText(d)}<small>${T(`${walkMin(d)} min`, `${walkMin(d)}分钟`)}</small>`}</span>
       <button type="button" class="add ${plan.includes(p.id) ? 'in' : ''}" data-add="${p.id}" aria-label="${T('Add to plan', '加进行程')}">${plan.includes(p.id) ? '✓' : '+'}</button>${extra}
     </li>`;
@@ -424,7 +529,6 @@ function rowHtml(p, d, extra = '') {
 function renderList() {
   const rows = nearby();
   lastList = rows.map((r) => r.p);
-  drawPins(mode === 'explore' ? lastList : []);
   const box = document.getElementById('nearby');
   box.innerHTML = !here ? `<li class="empty">${T('Finding you…', '正在定位…')}</li>`
     : rows.length ? rows.map(({ p, d }) => rowHtml(p, d)).join('') : `<li class="empty">${T('Nothing saved in this group yet.', '这一类还没有收藏的地方。')}</li>`;
@@ -447,7 +551,54 @@ document.getElementById('nearby').addEventListener('click', onListClick);
 let way = 'walk'; // how you'd go: 'walk' | 'transit'
 let travel = null; // travelTo() result for the selected place
 
+// Landmarks live on the map all the time, like little 3D decorations of the
+// neighbourhood (from street level, zoom 14.5+). Opening a place makes the
+// ones nearest to it bigger, with their names.
+const lmMarkers = new Map(); // landmark name -> { m, el }
+function ambientLandmarks() {
+  const extra = Object.values(osmLandmarks).flat();
+  return (typeof LANDMARKS === 'undefined' ? [] : LANDMARKS).concat(extra);
+}
+function placeLandmarks() {
+  ambientLandmarks().forEach((l) => {
+    const k = `${l.name}|${l.lat.toFixed(4)}`;
+    if (lmMarkers.has(k)) return;
+    const el = document.createElement('div');
+    el.className = 'lm';
+    el.innerHTML = `${l.art ? `<img src="${l.art}" alt="" width="46" height="46">` : ''}<b>${l.art ? '' : `${l.icon} `}${esc(T(l.name, l.zh))}</b>`;
+    lmMarkers.set(k, { m: new maplibregl.Marker({ element: el, anchor: 'bottom' }).setLngLat([l.lng, l.lat]).addTo(map), el, l });
+  });
+}
+function lmZoom() {
+  const z = map.getZoom();
+  document.body.classList.toggle('lm-off', z < 14.5);
+  document.body.classList.toggle('lm-names', z >= 16.3);
+}
+map.on('zoom', lmZoom);
+map.on('load', () => { placeLandmarks(); lmZoom(); });
+function showLandmarks(p) {
+  placeLandmarks(); // picks up any just found on OpenStreetMap
+  const hot = new Set(p ? landmarksNear(p).map(({ l }) => `${l.name}|${l.lat.toFixed(4)}`) : []);
+  lmMarkers.forEach(({ el }, k) => el.classList.toggle('hot', hot.has(k)));
+  document.body.classList.toggle('lm-focus', hot.size > 0);
+}
+function relabelLandmarks() {
+  lmMarkers.forEach(({ el, l }) => { const b = el.querySelector('b'); if (b) b.textContent = `${l.art ? '' : `${l.icon} `}${T(l.name, l.zh)}`; });
+}
+// Drop the sheet and zoom the map to the place and the landmarks around it.
+function seeLandmarks(p) {
+  if (!p) return;
+  setSheet('peek');
+  const pts = [[p.lng, p.lat], ...landmarksNear(p).map(({ l }) => [l.lng, l.lat])];
+  const bb = pts.reduce((b, c) => b.extend(c), new maplibregl.LngLatBounds(pts[0], pts[0]));
+  followMe = false;
+  map.setPadding({ top: 0, right: 0, bottom: 0, left: 0 }); // earlier eases leave padding behind, which can make a fit impossible
+  map.fitBounds(bb, { padding: { top: 120, left: 60, right: 60, bottom: sheet.offsetHeight - SNAP().peek + 90 }, maxZoom: 17.5, duration: 700 });
+  map.once('moveend', () => map.easeTo({ pitch: 52, duration: 900 })); // tilt: like standing on the street
+  speak(findSentence(p));
+}
 function choose(p, tell) {
+  showLandmarks(p);
   if (askFor && askFor.id !== p.id) closeAsk(); // you picked something else
   selected = p;
   followMe = false;
@@ -459,8 +610,20 @@ function choose(p, tell) {
   renderList();
   if (extraOf(p)) setSheet('full'); else if (sheetState === 'peek') setSheet('half');
   if (tell) speak(describe(p, here) + travelSentence());
+  const look = fetchOsmLandmarks(p);
+  if (osmPending.has(osmKey(p))) renderPlaceCard(); // show "looking for landmarks…"
+  look.then((found) => {
+    if (found === null || selected !== p) return;
+    if (found) showLandmarks(p);
+    const card = document.getElementById('place-card');
+    const top = card.scrollTop;
+    renderPlaceCard(); // swaps "looking…" for the landmarks (or nothing)
+    card.scrollTop = top;
+  });
 }
 function unchoose() {
+  showLandmarks(null);
+  if (map.getPitch() > 0) map.easeTo({ pitch: 0, duration: 500 });
   selected = null;
   travel = null;
   renderPlaceCard();
@@ -485,23 +648,35 @@ function renderPlaceCard() {
   const t = travel && travel.transit;
   card.hidden = false;
   const x = extraOf(p);
-  const facts = [d === null ? '' : `${distText(d)} · ${T(`${walkMin(d)} min walk`, `走路${walkMin(d)}分钟`)}`, p.rating ? `${p.rating}★` : '', p.price || ''].filter(Boolean).join(' · ');
+  const facts = [d === null ? '' : `${distText(d)} · ${T(`${walkMin(d)} min walk`, `走路${walkMin(d)}分钟`)}`, p.rating ? `${p.rating}★` : ''].filter(Boolean).join(' · ');
+  const pr = priceOf(p);
   const photos = x ? x.photos : [];
   card.innerHTML = `
+    <button type="button" class="pc-close" aria-label="${T('Close', '关闭')}">✕</button>
     ${photos.length ? `<div class="pc-photos" tabindex="0" aria-label="${T('Photos', '照片')}">${photos.map((src, i) => `<img src="${src}" alt="${esc(p.name)} ${i + 1}" loading="lazy">`).join('')}</div>
       ${photos.length > 1 ? `<div class="pc-dots">${photos.map((_, i) => `<i class="${i ? '' : 'on'}"></i>`).join('')}</div>` : ''}
       <span class="pc-credit">${T('Photos: web', '图片来自网络')}</span>`
     : `<div class="pc-noimg" aria-hidden="true">${catOf(p.category).icon}</div>`}
-    <button type="button" class="pc-close" aria-label="${T('Close', '关闭')}">✕</button>
     <div class="pc-body">
       <h2>${esc(p.name)}</h2>
       <div class="pc-sub">${esc(facts)}</div>
+      ${pr ? `<div class="pc-price"><b>${esc(T(pr.label.en, pr.label.zh))}</b>${pr.detail ? `<small>${esc(T(pr.detail.en, pr.detail.zh))}</small>` : ''}</div>` : ''}
       <div class="pc-src">♡ ${esc(sourceLabel(p))}</div>
       ${x ? `<p class="pc-why">${esc(T(x.why.en, x.why.zh))}</p><div class="pc-try"><b>${T('Try', '推荐')}</b> ${esc(T(x.try.en, x.try.zh))}</div>` : ''}
+      ${(() => {
+        const lm = landmarksNear(p);
+        if (!lm.length && osmPending.has(osmKey(p))) return `<div class="pc-around"><h3>${T('How to spot it', '怎么找到它')}</h3>${x && x.find ? `<p>${esc(T(x.find.en, x.find.zh))}</p>` : ''}<p class="pc-looking">${T('Looking for landmarks nearby…', '正在找附近的地标…')}</p></div>`;
+        if (!lm.length && !(x && x.find)) return '';
+        return `<div class="pc-around"><h3>${T('How to spot it', '怎么找到它')}</h3>
+          ${x && x.find ? `<p>${esc(T(x.find.en, x.find.zh))}</p>` : ''}
+          ${lm.length ? `<ul>${lm.map((y) => `<li>${y.l.art ? `<img src="${y.l.art}" alt="" width="40" height="40">` : `<span aria-hidden="true">${y.l.icon}</span>`}<span>${esc(landmarkLine(p, y))}</span></li>`).join('')}</ul>
+            <button type="button" class="pc-seemap" data-act="see-landmarks">${T('See them on the map', '在地图上看')} ↓</button>` : ''}
+        </div>`;
+      })()}
       ${way === 'transit' && t ? `<div class="pc-catch">🚆 ${esc(t.chip)} <span>→ ${clock(t.arrive)}</span></div>` : ''}
       <div class="pc-btns">
         <a class="pc-go" data-act="maps" href="${mapsUrl(p)}" target="_blank" rel="noopener">Google Maps ↗</a>
-        <button type="button" data-act="plan" class="ghost">${plan.includes(p.id) ? T('✓ Planned', '✓ 已加') : T('+ Plan', '+ 行程')}</button>
+        <button type="button" data-act="plan" class="ghost">${plan.includes(p.id) ? T('✓ In today’s plan', '✓ 已在今天的行程') : T('+ Add to today', '+ 加进今天')}</button>
       </div>
     </div>`;
   const strip = card.querySelector('.pc-photos');
@@ -522,6 +697,7 @@ document.getElementById('place-card').addEventListener('click', (e) => {
   if (e.target.closest('.pc-close')) return unchoose();
   const act = e.target.closest('[data-act]')?.dataset.act;
   if (act === 'plan') togglePlan(selected);
+  if (act === 'see-landmarks') seeLandmarks(selected);
 });
 document.getElementById('rail').addEventListener('click', (e) => {
   if (e.target.closest('.rail-close')) return unchoose();
@@ -576,9 +752,35 @@ function addToPlan(p) {
   saveJson('mapPlan', plan);
   saveJson('mapArranged', false);
   afterPlanChange();
-  speak(T(`Added ${p.name} to your plan. ${plan.length} stop${plan.length === 1 ? '' : 's'} today.`, `已把${p.name}加进行程，今天一共${plan.length}站。`));
+  speak(T(`Added ${p.name} to today. ${plan.length} stop${plan.length === 1 ? '' : 's'} so far.`, `已把${p.name}加进今天，现在一共${plan.length}站。`));
+  toast(p);
+}
+// "Added to today" toast with a summary of the day and a shortcut to the plan.
+let toastTimer = null;
+function toast(p) {
+  const el = document.getElementById('toast');
+  const sum = typeof daySummary === 'function' ? daySummary() : '';
+  el.innerHTML = `<span><b>${T('Added to today', '已加进今天')}</b>${esc(sum)}</span><button type="button" data-act="view-plan">${T('See today', '看今天')}</button>`;
+  el.hidden = false;
+  el.classList.remove('in'); void el.offsetWidth; el.classList.add('in');
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { el.hidden = true; }, 5000);
+}
+document.getElementById('toast').addEventListener('click', (e) => {
+  if (!e.target.closest('[data-act="view-plan"]')) return;
+  document.getElementById('toast').hidden = true;
+  unchoose();
+  setSheet('full');
+  document.querySelector('[data-pane="plan"]').scrollTo({ top: 0, behavior: 'smooth' });
+});
+function updatePlanTab() {
+  const b = document.querySelector('.modes [data-mode="plan"]');
+  if (!b) return;
+  b.innerHTML = `${T('Plan my day', '规划行程')}${plan.length ? ` <span class="badge" aria-label="${plan.length} ${T('stops', '站')}">${plan.length}</span>` : ''}`;
 }
 function afterPlanChange() {
+  updatePlanTab();
+  if (typeof drawPlanRoute === 'function') drawPlanRoute({ fit: true });
   renderList();
   renderPlaceCard();
   if (typeof renderDay === 'function') renderDay();
@@ -587,7 +789,7 @@ function afterPlanChange() {
 // --- passing a saved place: "want to go?" --------------------------------------------------
 
 let alertsOn = loadJson('walkAlerts', true);
-const ALERT = { radius: 120, quietMs: 45 * 60 * 1000, gapMs: 40 * 1000 };
+const ALERT = { radius: 120, quietMs: 45 * 60 * 1000, gapMs: 40 * 1000, demoGapMs: 12 * 1000 };
 const told = loadJson('walkTold', {}); // place id -> time last told
 let lastAlertAt = 0;
 let askFor = null;
@@ -618,10 +820,10 @@ document.getElementById('alert-btn').addEventListener('click', () => {
 function maybeAlert() {
   if (!alertsOn || !here || navActive() || speechSynthesis.speaking) return;
   const now = Date.now();
-  if (now - lastAlertAt < ALERT.gapMs) return;
+  if (now - lastAlertAt < (here.demo ? ALERT.demoGapMs : ALERT.gapMs)) return;
   const hit = places
     .map((p) => ({ p, d: meters(here, p) }))
-    .filter(({ p, d }) => isMine(p) && d <= ALERT.radius && !(now - (told[p.id] || 0) < ALERT.quietMs))
+    .filter(({ p, d }) => isMine(p) && p.category !== 'other' && d <= ALERT.radius && (typeof onTodaysWay !== 'function' || onTodaysWay(p)) && !(now - (told[p.id] || 0) < ALERT.quietMs))
     .sort((a, b) => a.d - b.d)[0];
   if (!hit) return;
   told[hit.p.id] = now;
@@ -630,20 +832,44 @@ function maybeAlert() {
   askGo(hit.p, T(`Heads up — ${describe(hit.p, here)} Want to go?`, `提醒你——${describe(hit.p, here)}想去吗？`));
 }
 
-// Show "… — go?" with Go / Not now, and say it.
+// A place pops up while you walk: photo, why, price — Look / + Today / Not now. It also says it.
 function askGo(p, sentence) {
   askFor = p;
-  choose(p, false);
-  setSheet('half');
+  if (selected && selected.id !== p.id) unchoose();
   const d = here ? meters(here, p) : null;
-  document.getElementById('ask-text').innerHTML = `<b>${catOf(p.category).icon} ${esc(p.name)}</b><small>${d === null || d < 40 ? T('Right here', '就在旁边') : distText(d)} · ${T('go?', '去看看？')}</small>`;
-  document.getElementById('ask-yes').textContent = T('Go', '去');
+  const x = extraOf(p);
+  const card = document.getElementById('ask-card');
+  document.getElementById('ask-text').innerHTML = `
+    ${x ? `<img class="ask-img" src="${x.photos[0]}" alt="">` : `<span class="ask-img ask-ic">${catOf(p.category).icon}</span>`}
+    <span class="ask-main">
+      <small class="ask-kicker">${(plan.length ? T('On today’s way · one of your saves', '今天的路上 · 你收藏过的') : T('Nearby · one of your saves', '附近 · 你收藏过的'))}</small>
+      <b>${esc(p.name)}</b>
+      <small>${[d === null || d < 40 ? T('Right here', '就在旁边') : `${distText(d)} ${T('away', '远')}`, priceOf(p) ? priceText(p) : ''].filter(Boolean).map(esc).join(' · ')}</small>
+      ${x ? `<small class="ask-hook">${esc(T(x.hook.en, x.hook.zh))}</small>` : ''}
+    </span>`;
+  document.getElementById('ask-yes').textContent = T('Look', '看看');
+  document.getElementById('ask-add').textContent = plan.includes(p.id) ? T('✓ Today', '✓ 已加') : T('+ Today', '+ 今天');
   document.getElementById('ask-no').textContent = T('Not now', '下次吧');
-  document.getElementById('ask-card').hidden = false;
+  document.getElementById('ask-no').setAttribute('aria-label', T('Not now', '下次吧'));
+  card.hidden = false;
+  card.classList.remove('in'); void card.offsetWidth; card.classList.add('in');
+  pins.get(p.id)?.getElement().classList.add('ping');
   speak(sentence);
 }
-function closeAsk() { document.getElementById('ask-card').hidden = true; askFor = null; }
-document.getElementById('ask-yes').addEventListener('click', () => { const p = askFor; closeAsk(); if (p) { selected = p; goSelected(); } });
+function closeAsk() {
+  if (askFor) pins.get(askFor.id)?.getElement().classList.remove('ping');
+  document.getElementById('ask-card').hidden = true;
+  askFor = null;
+}
+document.getElementById('ask-yes').addEventListener('click', () => {
+  const p = askFor; closeAsk();
+  if (!p) return;
+  choose(p, false);
+  setSheet('full');
+  const x = extraOf(p);
+  speak(x ? `${p.name}${T('. ', '。')}${T(x.why.en, x.why.zh)}` : describe(p, here));
+});
+document.getElementById('ask-add').addEventListener('click', () => { const p = askFor; closeAsk(); if (p && !plan.includes(p.id)) addToPlan(p); });
 document.getElementById('ask-no').addEventListener('click', () => { closeAsk(); speak(T('Okay.', '好的。')); });
 
 // --- every new position ------------------------------------------------------------------------
@@ -672,9 +898,9 @@ function setLang(l) {
   document.getElementById('lang-btn').textContent = l === 'zh' ? 'EN' : '中';
   document.documentElement.lang = l === 'zh' ? 'zh-CN' : 'en';
   document.getElementById('lang-btn').setAttribute('aria-label', l === 'zh' ? 'Switch to English' : '切换到中文');
-  document.querySelector('[data-mode="explore"]').textContent = T('Explore', '逛逛');
-  document.querySelector('[data-mode="plan"]').textContent = T('Plan my day', '规划行程');
-  document.getElementById('heard').textContent = T('Ask me anything nearby', '点一下，问附近有什么');
+  updatePlanTab();
+  relabelLandmarks();
+  document.getElementById('heard').textContent = T('Ask me to plan your day', '点一下，让我帮你安排今天');
   setAlerts(alertsOn);
   renderVoicePick();
   renderChips();
@@ -702,7 +928,7 @@ document.querySelectorAll('#start [data-lang]').forEach((b) => b.addEventListene
   sel.value = src;
   if (sel.value !== src) sel.value = 'gps'; // an old pretend spot that's no longer listed
   useSource(sel.value);
-  speak(T('Hi! Ask me what\'s nearby, or just walk — I\'ll tell you when you pass a saved place.', '你好！可以问我附近有什么，或者直接走，经过收藏的地方我会告诉你。'));
+  speak(T('Hi! What do you feel like today? Say “something sweet” or “add Lysée”, and I\'ll plan the route.', '你好！今天想做什么？可以说“想吃甜的”或者“把 Lysée 加进来”，我来帮你排路线。'));
 }));
 setAlerts(alertsOn);
 renderChips();
